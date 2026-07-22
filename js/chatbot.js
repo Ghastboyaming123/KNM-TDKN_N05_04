@@ -305,10 +305,6 @@ function scrollBottom(){
     chatBox.scrollTop = chatBox.scrollHeight;
 }
 
-//========================
-// GỌI CLOUD FLARE WORKER
-//========================
-
 function getFallbackAnswer(question) {
     const q = (question || "").toLowerCase();
 
@@ -331,29 +327,40 @@ function getFallbackAnswer(question) {
     return "🌿 Mình đang thử kết nối với GreenBot, nhưng dịch vụ AI hiện chưa phản hồi. Bạn có thể tiếp tục hỏi về phân loại rác hoặc điểm thu gom, mình sẽ hỗ trợ theo dữ liệu sẵn có.";
 }
 
-async function sendToGemini(userText) {
+//========================
+// GỌI BACKEND VERCEL (Cập nhật xử lý Ảnh + Text)
+//========================
+
+async function sendToGemini(userText, imageBase64) {
     try {
+        // Tách bỏ phần "data:image/jpeg;base64," để API của Google đọc được
+        let rawBase64 = null;
+        if (imageBase64) {
+            rawBase64 = imageBase64.split(",")[1]; 
+        }
+
         const response = await fetch('/api/chat', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ message: userText })
+            body: JSON.stringify({ 
+                message: userText,
+                image: rawBase64 
+            })
         });
 
         const data = await response.json();
-        const replyText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-
+        
         if (!response.ok) {
             console.error("Lỗi backend /api/chat:", data);
             return null;
         }
 
-        if (!replyText || /not found|unauthorized|error|lỗi/i.test(replyText)) {
-            return null;
-        }
+        const replyText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        
+        if (!replyText) return null; 
 
-        console.log("Chatbot trả lời:", replyText);
         return replyText;
     } catch (error) {
         console.error("Lỗi gửi tới /api/chat:", error);
@@ -367,12 +374,11 @@ async function sendToGemini(userText) {
 
 async function askGemini(question, imageBase64){
 
-const locationsText = LOCATIONS.map(l =>
-    `- ${l.name}: ${l.address} | Giờ: ${l.time} | Nhận: ${l.items}`
-).join("\n");
+    const locationsText = LOCATIONS.map(l =>
+        `- ${l.name}: ${l.address} | Giờ: ${l.time} | Nhận: ${l.items}`
+    ).join("\n");
 
-const prompt=`
-
+    const prompt=`
 Bạn là GreenBot của GreenMap AI, chuyên hỗ trợ phân loại rác và tái chế.
 
 Trả lời VỪA PHẢI, XÚC TÍCH, TRẢ LỜI TRÊN 2 CÂU , dễ đọc. Dùng icon phù hợp.
@@ -394,7 +400,7 @@ Nếu người dùng gửi ảnh: xác định vật thể ngắn gọn rồi tr
 
 trả lời đúng cấu trúc, không thêm gì khác.
 
-Dựa vào lịch sử trò chuyện để hiểu ngữ cảnh (ví dụ "nó", "cái này", "cái đó" chỉ vật đã nhắc trước đó).
+Dựa vào lịch sử trò chuyện để hiểu ngữ cảnh.
 
 DANH SÁCH ĐIỂM THU GOM CỦA GREENMAP (dùng để trả lời khi người dùng hỏi về địa điểm):
 ${locationsText}
@@ -402,27 +408,26 @@ ${locationsText}
 Quy tắc về địa điểm:
 - Khi người dùng hỏi về điểm thu gom, hãy trả lời DỰA VÀO danh sách trên.
 - Nếu không có dữ liệu phù hợp, nói "Mình chưa có dữ liệu."
-- KHÔNG tự bịa địa chỉ, số điện thoại, hoặc thông tin không có trong danh sách.
-
+- KHÔNG tự bịa địa chỉ.
 `;
 
-const currentText = question
-    ? `${prompt}\n\nCâu hỏi: ${question}`
-    : prompt;
+    // Cho dù người dùng chỉ gửi ảnh (không gõ chữ), vẫn phải ép prompt vào để AI biết phải làm gì
+    const currentText = question
+        ? `${prompt}\n\nCâu hỏi của người dùng: ${question}`
+        : `${prompt}\n\nNgười dùng đã gửi một bức ảnh, hãy phân tích nó.`;
 
-try{
-    const responseText = await sendToGemini(currentText);
-    if (responseText) {
-        return responseText.replace(/\n/g, "<br>");
+    try{
+        // Truyền đầy đủ Text và Ảnh vào hàm
+        const responseText = await sendToGemini(currentText, imageBase64);
+        if (responseText) {
+            return responseText.replace(/\n/g, "<br>");
+        }
+        return getFallbackAnswer(question).replace(/\n/g, "<br>");
     }
-    return getFallbackAnswer(question).replace(/\n/g, "<br>");
-}
-
-catch(e){
-    console.log(e);
-    return "❌ Không kết nối được tới Cloudflare Worker.";
-}
-
+    catch(e){
+        console.log(e);
+        return "❌ Lỗi hệ thống: Không kết nối được với Server.";
+    }
 }
 
 //========================
